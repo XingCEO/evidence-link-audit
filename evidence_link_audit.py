@@ -78,7 +78,26 @@ def _lines(text: str) -> list[str]:
     return lines
 
 
-def _report(records, read_file, require_hashes=False):
+def _digest(lines, start, end):
+    return hashlib.sha256("\n".join(lines[start - 1:end]).encode("utf-8")).hexdigest()
+
+
+def _nearby(lines, start, end, digest, radius):
+    """Look for exact matches within one file. Never rewrite the evidence."""
+    width = end - start + 1
+    if start < 1 or width < 1:
+        return []
+    first = max(1, start - radius)
+    last = min(len(lines) - width + 1, start + radius)
+    return [
+        {"start": i, "end": i + width - 1}
+        for i in range(first, last + 1)
+        if i != start and _digest(lines, i, i + width - 1) == digest
+    ]
+
+
+def _report(records, read_file, require_hashes=False, nearby=0):
+    cached_path = cached_lines = None
     results = []
     for record in records:
         path, start, end = record["path"], record["start"], record["end"]
@@ -93,7 +112,10 @@ def _report(records, read_file, require_hashes=False):
         if issue:
             result["issues"].append(issue)
         else:
-            lines = _lines(text)
+            if path != cached_path:
+                cached_lines = _lines(text)
+                cached_path = path
+            lines = cached_lines
             if start < 1 or end < start or end > len(lines):
                 result["issues"].append("invalid_line_range")
             else:
@@ -104,6 +126,8 @@ def _report(records, read_file, require_hashes=False):
                     result["issues"].append("content_changed")
                 if "contains" in record and record["contains"].replace("\r\n", "\n") not in excerpt:
                     result["issues"].append("snippet_missing")
+            if nearby and "sha256" in record and result.get("sha256") != record["sha256"]:
+                result["nearby_matches"] = _nearby(lines, start, end, record["sha256"], nearby)
         result["valid"] = not result["issues"]
         results.append(result)
     return {"valid": all(result["valid"] for result in results), "checked": len(results), "evidence": results}
@@ -118,8 +142,10 @@ def analyze(data: dict[str, Any]) -> dict[str, Any]:
     return _report(records, lambda path: (files[path], None) if path in files else (None, "missing_file"))
 
 
-def audit_repository(repo: str | Path, data: dict[str, Any], *, require_hashes: bool = True) -> dict[str, Any]:
+def audit_repository(repo: str | Path, data: dict[str, Any], *, require_hashes: bool = True, nearby: int = 0) -> dict[str, Any]:
     """Check evidence against UTF-8 files within ``repo``, requiring captured hashes by default."""
+    if type(nearby) is not int or not 0 <= nearby <= 1000:
+        raise ValueError("nearby must be an integer from 0 to 1000")
     records = _records(data)
     try:
         root = Path(repo).resolve(strict=True)
@@ -149,7 +175,7 @@ def audit_repository(repo: str | Path, data: dict[str, Any], *, require_hashes: 
         cache[path] = value
         return value
 
-    return _report(records, read_file, require_hashes)
+    return _report(records, read_file, require_hashes, nearby)
 
 
 def capture_repository(repo: str | Path, data: dict[str, Any]) -> dict[str, Any]:
@@ -185,7 +211,11 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--capture", action="store_true", help="emit current hashes as a reusable manifest")
     mode.add_argument("--check", action="store_true", help="verify a manifest against current files")
+    parser.add_argument("--nearby", type=int, metavar="N",
+                        help="suggest exact matches within N lines of stale evidence (check only, 1-1000)")
     args = parser.parse_args(argv)
+    if args.nearby is not None and (not args.check or not 1 <= args.nearby <= 1000):
+        parser.error("--nearby requires --check and an integer from 1 to 1000")
     native = args.repo is not None or args.evidence is not None or args.capture or args.check
     if native:
         if args.input is not None or args.repo is None or args.evidence is None or not (args.capture or args.check):
@@ -201,7 +231,7 @@ def main(argv=None):
         if args.capture:
             result = capture_repository(args.repo, data)
         elif args.check:
-            result = audit_repository(args.repo, data)
+            result = audit_repository(args.repo, data, nearby=args.nearby or 0)
         else:
             result = analyze(data)
         status = 1 if args.check and not result["valid"] else 0

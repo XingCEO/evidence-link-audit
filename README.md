@@ -29,6 +29,23 @@ flowchart LR
     D --> E[JSON findings + CI status]
 ```
 
+## Locate evidence after a line shift
+
+```bash
+python -m evidence_link_audit --repo examples/repository --evidence examples/evidence.lock.json --check --nearby 40
+```
+
+For a mismatched or out-of-bounds citation with a digest in a readable file,
+`nearby_matches` lists every exact match of the same line count within ±40
+starting lines. Ranges are one-based and inclusive. A match only suggests
+where to review. Even a unique match **keeps the check failed** (exit 1)
+and leaves the manifest unchanged. Multiple matches can refer to unrelated
+code. Check the context before capturing a fresh baseline.
+
+Use `audit_repository(root, manifest, nearby=40)` in Python. Search is opt-in,
+limited to 1–1000 lines in each direction, and hashes each candidate window.
+Large excerpts cost more. No source text is added to the report.
+
 ## Quickstart
 
 Requires Python 3.11+. Install from the checkout; this project does not claim a PyPI release.
